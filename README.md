@@ -1,24 +1,53 @@
 # ptyrun
 
-A command-line tool that runs a child process inside a pseudo-terminal (PTY), normalizes its output line endings to
-`\n`, and optionally captures the output to a file.
+Run any command inside a pseudo-terminal so its output streams to CI logs live, line by line, with clean line endings.
 
-Many programs switch to block-buffered stdio when they detect they are not attached to a terminal, so in CI logs their
-output arrives late, out of order, or only after the process exits. Running them under `ptyrun` gives them a real TTY,
-keeping their stdio line-buffered and their output readable in real time.
+Many programs switch to block-buffered stdio the moment they detect their output is a pipe rather than a terminal. In CI
+that means logs arrive in one late burst -- or only after the process exits -- and often carry `\r\n` or stray `\r`
+bytes that surface as `^M` and broken lines. `ptyrun` puts the child behind a real TTY and normalizes what comes out:
 
-> [!NOTE] `ptyrun` is Linux-only. It relies on PTY allocation and is intended for CI runners and Linux hosts.
+- **Live, line-buffered output.** The child sees a terminal, so it keeps flushing per line; progress shows up as it
+  happens instead of all at once at the end.
+- **Clean log lines.** `\r\n` and isolated `\r` become `\n`, and empty lines are dropped, so terminal-oriented output
+  reads cleanly in a plain log.
+- **Capture without losing the live view.** `-o <file>` writes the normalized stream to a file while still printing to
+  stdout.
+- **Transparent wrapper.** Signals are forwarded to the child and its exit code is passed through, so `ptyrun cmd`
+  behaves like `cmd` in scripts and pipelines.
 
-## Installation
+Use `ptyrun` when a command looks fine in your terminal but arrives late, garbled, or `^M`-laden in CI logs.
 
-### Download a Release Binary
+> [!NOTE]
+>
+> `ptyrun` is Linux-only. It relies on PTY allocation and is intended for CI runners and Linux hosts.
 
-Grab the latest binary from the [Releases](https://github.com/goeselt/ptyrun/releases) page and put it on your `PATH`.
+## Getting Started
 
-### Install With Go
+### Install
+
+Grab the latest binary from the [Releases](https://github.com/goeselt/ptyrun/releases) page and put it on your `PATH`,
+or install with Go:
 
 ```bash
 go install github.com/goeselt/ptyrun@latest
+```
+
+### Wrap a Command
+
+Prefix any command with `ptyrun`. A tool that redraws a progress line with `\r` leaves `^M`-mangled output in a captured
+log:
+
+```text
+$ my-tool | tee run.log
+Working...^MWorking... done^M
+```
+
+Under `ptyrun` each carriage return becomes a clean line break, and the log streams as it happens:
+
+```text
+$ ptyrun my-tool | tee run.log
+Working...
+Working... done
 ```
 
 ## Usage
@@ -27,22 +56,10 @@ go install github.com/goeselt/ptyrun@latest
 ptyrun [-o <file>] [-umask MASK] <command> [args...]
 ```
 
-| Flag          | Description                                             |
+| Flag          | Description                                              |
 | ------------- | ------------------------------------------------------- |
 | `-o <file>`   | Write normalized output to file (in addition to stdout) |
 | `-umask MASK` | Set umask before exec (octal, e.g. `0022`)              |
-
-The child process runs inside a PTY so its C runtime keeps stdio line-buffered. The normalizer replaces `\r\n` sequences
-and isolated `\r` bytes with `\n`, and suppresses empty lines. Output goes to stdout and, with `-o`, also to a capture
-file.
-
-```mermaid
-flowchart LR
-    A["Child Process"] -- raw bytes --> B["PTY"]
-    B -- "\r\n or \r" --> C["Normalizer"]
-    C -- "\n only" --> D["stdout"]
-    C -- "\n only" --> E["output file (-o)"]
-```
 
 ## Signal Handling
 
@@ -61,10 +78,10 @@ Signals (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`) are forwarded to the child pr
 ## Examples
 
 ```bash
-# Run a command with normalized, line-buffered output
-ptyrun my-command --flag value
+# Stream a build with clean, line-buffered logs
+ptyrun make build
 
-# Capture output to a file (also printed to stdout)
+# Capture output to a file while still printing it
 ptyrun -o output.log my-command --flag value
 
 # Set a umask before the child starts
