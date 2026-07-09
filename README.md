@@ -12,14 +12,17 @@ bytes that surface as `^M` and broken lines. `ptyrun` puts the child behind a re
   reads cleanly in a plain log.
 - **Capture without losing the live view.** `-o <file>` writes the normalized stream to a file while still printing to
   stdout.
-- **Transparent wrapper.** Signals are forwarded to the child and its exit code is passed through, so `ptyrun cmd`
-  behaves like `cmd` in scripts and pipelines.
+- **Transparent exit behavior.** Signals are forwarded to the child and its exit code is passed through, including
+  `128+n` when the child dies from signal `n`.
+- **No hanging on stdin.** Input is not forwarded: the child's stdin is `/dev/null`, so a command that unexpectedly
+  prompts for input sees EOF and fails fast instead of stalling the job.
 
 Use `ptyrun` when a command looks fine in your terminal but arrives late, garbled, or `^M`-laden in CI logs.
 
 > [!NOTE]
 >
-> `ptyrun` is Linux-only. It relies on PTY allocation and is intended for CI runners and Linux hosts.
+> `ptyrun` is Linux-only. It relies on PTY allocation and is intended for CI runners and Linux hosts. It is an output
+> wrapper: piping data into `ptyrun` does not reach the child, which always reads EOF from stdin.
 
 ## Getting Started
 
@@ -56,7 +59,7 @@ Working... done
 ptyrun [-o <file>] [-umask MASK] <command> [args...]
 ```
 
-| Flag          | Description                                              |
+| Flag          | Description                                             |
 | ------------- | ------------------------------------------------------- |
 | `-o <file>`   | Write normalized output to file (in addition to stdout) |
 | `-umask MASK` | Set umask before exec (octal, e.g. `0022`)              |
@@ -68,12 +71,15 @@ Signals (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`) are forwarded to the child pr
 
 ## Exit Codes
 
-| Code   | Meaning                          |
-| ------ | -------------------------------- |
-| 0      | Child exited successfully        |
-| 1--125 | Child exit code (passed through) |
-| 2      | Usage error                      |
-| 126    | Child could not be started       |
+| Code    | Meaning                          |
+| ------- | -------------------------------- |
+| 0       | Child exited successfully        |
+| 2       | Usage error                      |
+| 126     | Child could not be started       |
+| `128+n` | Child terminated by signal `n`   |
+| other   | Child exit code (passed through) |
+
+Codes 2 and 126 can also originate from the child itself; `ptyrun` does not remap them.
 
 ## Examples
 
