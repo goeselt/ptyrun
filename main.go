@@ -5,13 +5,16 @@
 //
 // The child runs in a PTY so that C runtime stdio stays line-buffered.
 // Output line endings (\r\n and isolated \r) are normalized to \n.
+// Stdin is not forwarded: the child reads EOF from /dev/null, so a command
+// that unexpectedly prompts for input fails fast instead of hanging.
 //
 // Exit codes:
 //
 //	0     - child exited successfully
-//	1-125 - child exit code
 //	2     - usage error
 //	126   - child could not be started
+//	128+n - child terminated by signal n
+//	other - child exit code, passed through
 package main
 
 import (
@@ -33,7 +36,7 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout *os.File, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("ptyrun", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	outFile := fs.String("o", "", "write output to `file`")
@@ -58,18 +61,19 @@ func run(args []string, stdout *os.File, stderr io.Writer) int {
 		return 2
 	}
 
-	// Validate and apply umask before starting the child.
+	// Validate umask before doing any work.
+	var mask uint64
 	if *umaskStr != "" {
-		mask, err := strconv.ParseUint(*umaskStr, 8, 16)
+		var err error
+		mask, err = strconv.ParseUint(*umaskStr, 8, 16)
 		if err != nil || mask > 0o777 {
 			_, _ = fmt.Fprintf(stderr, "ptyrun: invalid umask %q (expected octal 0000-0777)\n", *umaskStr)
 			return 2
 		}
-		syscall.Umask(int(mask))
 	}
 
 	// Prepare output writer.
-	var w io.Writer = stdout
+	w := stdout
 	if *outFile != "" {
 		f, err := os.Create(*outFile)
 		if err != nil {
@@ -84,9 +88,26 @@ func run(args []string, stdout *os.File, stderr io.Writer) int {
 		w = io.MultiWriter(stdout, f)
 	}
 
+	// Apply umask after the output file is created so it affects only the child.
+	if *umaskStr != "" {
+		syscall.Umask(int(mask))
+	}
+
+	// Stdin is /dev/null so a child that reads input sees EOF instead of blocking forever.
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "ptyrun: %s\n", err)
+		return 126
+	}
+	defer func() { _ = devNull.Close() }()
+
 	// Start child inside a PTY.
 	// Lifecycle is managed via signal forwarding, not context cancellation.
 	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec,noctx // G204: CLI wrapper, args from user
+	cmd.Stdin = devNull
+	// pty.Start sets Setsid/Setctty; the controlling terminal must come from fd 1 (the PTY slave
+	// on stdout), because Ctty defaults to fd 0, which is /dev/null here.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Ctty: 1}
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "ptyrun: %s\n", err)
@@ -119,6 +140,10 @@ func run(args []string, stdout *os.File, stderr io.Writer) int {
 	if waitErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
+			// ExitCode() is -1 for a signal-killed child; map to the shell convention 128+n.
+			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				return 128 + int(ws.Signal())
+			}
 			return exitErr.ExitCode()
 		}
 		_, _ = fmt.Fprintf(stderr, "ptyrun: %s\n", waitErr)
