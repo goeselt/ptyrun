@@ -7,9 +7,10 @@
 | `main.go`      | CLI entry point: flag parsing, umask, PTY start, signal forwarding, output capture, exit-code mapping. |
 | `normalize.go` | `Normalizer` `io.Reader`: replaces `\r\n` and isolated `\r` with `\n` and suppresses empty lines.      |
 
-The child process is started inside a PTY (via `github.com/creack/pty`) so its stdio stays line-buffered. Its lifecycle
-is managed by forwarding signals to the child, not by context cancellation. `Normalizer` is a stateless stream wrapper
-with no dependency on the process-management code. PTY allocation makes the tool and its tests Linux-only.
+The child process is started inside a PTY (via `github.com/creack/pty`) so its stdio stays line-buffered. Its stdin is
+`/dev/null` (stdin forwarding is out of scope), and its lifecycle is managed by forwarding signals to the child, not by
+context cancellation. `Normalizer` is a self-contained stream wrapper -- its only state is the carry-over between reads
+-- with no dependency on the process-management code. PTY allocation makes the tool and its tests Linux-only.
 
 ## Development Setup
 
